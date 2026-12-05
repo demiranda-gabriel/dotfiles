@@ -17,7 +17,10 @@ HQ="$HOME/.local/bin/hq"
 SERVER_DIR="$HOME/.hq-bravo-server"
 JOURNAL="$HOME/.hq-bravo/journal"
 LOG="$HOME/.hq-bravo/server.log"
-SERVER_HOST="${HQ_SERVER_HOST:-polaris-login-01}"
+# Server node: $HQ_SERVER_HOST, else ~/.hq/server-host (one line, the node name;
+# added 2026-12-05 when login-01 went down and the servers moved to login-02),
+# else polaris-login-01.
+SERVER_HOST="${HQ_SERVER_HOST:-$(cat "$HOME/.hq/server-host" 2>/dev/null || echo polaris-login-01)}"
 ACCESS_FILE="$HOME/.hq-bravo/access/full.json"
 
 if [[ "$(hostname -s)" != "$SERVER_HOST" ]]; then

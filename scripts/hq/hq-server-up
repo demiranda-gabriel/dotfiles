@@ -14,7 +14,10 @@ set -euo pipefail
 HQ="$HOME/.local/bin/hq"
 JOURNAL="$HOME/.hq/journal"
 LOG="$HOME/.hq/server.log"
-SERVER_HOST="${HQ_SERVER_HOST:-polaris-login-01}"
+# Server node: $HQ_SERVER_HOST, else ~/.hq/server-host (one line, the node name;
+# added 2026-12-05 when login-01 went down and the servers moved to login-02),
+# else polaris-login-01.
+SERVER_HOST="${HQ_SERVER_HOST:-$(cat "$HOME/.hq/server-host" 2>/dev/null || echo polaris-login-01)}"
 # Pinned access file (optional): pre-generated via
 #   hq server generate-access ~/.hq/access/full.json \
 #     --client-file=... --worker-file=... --host <server-host> \

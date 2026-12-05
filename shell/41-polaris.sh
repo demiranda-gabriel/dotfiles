@@ -10,14 +10,17 @@ if [[ -d /lus/eagle ]]; then
   # Self-heal the HQ fleet orchestrator after login-node reboots: any shell
   # on login-01 re-ups the tmux session (idempotent, instant when already
   # running). The fleet in turn re-ups the HQ server each tick.
-  if [[ "$(hostname -s)" == polaris-login-01 ]] \
+  # Node that hosts the HQ servers, fleet and router: ~/.hq/server-host (2026-12-05,
+  # login-01 down -> login-02), default polaris-login-01.
+  _hq_node=$(cat "$HOME/.hq/server-host" 2>/dev/null || echo polaris-login-01)
+  if [[ "$(hostname -s)" == "$_hq_node" ]] \
       && command -v hq-fleet >/dev/null 2>&1; then
-    hq-fleet up >/dev/null 2>&1
+    timeout 20 hq-fleet up >/dev/null 2>&1   # timeout: a hung fleet command must not block every login-01 shell (2026-11-22)
     # hqx router (2026-10-05): moves waiting jobs between the shared and
     # private servers into free GPU slots. Checked with tmux directly so a
     # healthy shell start costs no python.
-    if command -v hqx >/dev/null 2>&1 && ! tmux has-session -t hq-router 2>/dev/null; then
-      hqx router up >/dev/null 2>&1
+    if command -v hqx >/dev/null 2>&1 && ! timeout 10 tmux has-session -t hq-router 2>/dev/null; then
+      timeout 20 hqx router up >/dev/null 2>&1
     fi
   fi
 
@@ -45,8 +48,8 @@ if [[ -d /lus/eagle ]]; then
   # The token check keeps a credential-less node from parking a device-code
   # prompt in a detached pane forever (the script's first-run login path).
   if [[ $- == *i* ]] \
-      && [[ "$(hostname -s)" == polaris-login-01 ]] \
-      && [[ -f "$HOME/.vscode/cli-polaris-login-01/token.json" ]] \
+      && [[ "$(hostname -s)" == "$(cat "$HOME/.vscode/tunnel-host" 2>/dev/null || echo polaris-login-01)" ]] \
+      && [[ -f "$HOME/.vscode/cli-$(hostname -s)/token.json" ]] \
       && command -v vscode-tunnel >/dev/null 2>&1; then
     vscode-tunnel up >/dev/null 2>&1
   fi

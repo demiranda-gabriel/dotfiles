@@ -590,7 +590,12 @@ def router_run():
         time.sleep(INTERVAL_S)
 
 
-ROUTER_HOST = "polaris-login-01"
+# Router node = the HQ server node: ~/.hq/server-host if present (2026-12-05), else login-01.
+try:
+    with open(os.path.join(os.path.expanduser("~"), ".hq/server-host")) as _f:
+        ROUTER_HOST = _f.read().strip() or "polaris-login-01"
+except OSError:
+    ROUTER_HOST = "polaris-login-01"
 
 
 def tmux_on_login01(cmd):
