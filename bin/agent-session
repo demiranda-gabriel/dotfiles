@@ -14,12 +14,19 @@
 #   Any command takes --host <node> (e.g. polaris-login-04, login-04, uan-0012).
 #   Defaults are per site, chosen from the hostname:
 #     Polaris: codex on polaris-login-04; claude / claude-harvard on this node.
-#     Aurora:  codex on aurora-uan-0012; claude / claude-harvard on
-#              aurora-uan-0011 (tmux is per login node and `ssh aurora` lands
-#              on a random one, so the claude host is pinned there).
-#   list and cleanup cover this node, the claude host and $AGENT_REMOTE_HOSTS
-#   (default: the codex host). Remote nodes are driven over ssh, and windows
-#   there open in a tmux session named "agents" (created if missing).
+#     Aurora:  codex on aurora-uan-0012; claude / claude-harvard are soft-
+#              balanced over the public login pool aurora-uan-0009..0012: the
+#              node with the fewest of MY agents wins, ties broken by load per
+#              core, and a node is skipped while it is overloaded (load/core >
+#              $AGENT_MAX_LOAD or MemAvailable < $AGENT_MIN_MEM_GB) unless all
+#              are. Aurora has no per-user cgroup caps on login nodes, so the
+#              risk is crowding a shared node, not hitting a quota.
+#   agent-session hosts                   show the pool and the balancing scores
+#   list and cleanup cover this node, the claude host(s) / pool and
+#   $AGENT_REMOTE_HOSTS (default: the codex host). Remote nodes are driven over
+#   ssh, and windows there open in a tmux session named "agents" (created if
+#   missing). Every window is tagged, so the tmux tags are the registry of
+#   which agent lives on which node.
 #
 # Each window is opened in the CURRENT tmux session (or $AGENT_SESSION_TMUX),
 # with its cwd at $AGENT_PROJECTS_ROOT/<project>, and the agent command is TYPED
@@ -38,7 +45,11 @@
 # running is reported "alive" and left alone, even if idle.
 #
 # Env: AGENT_CODEX_HOST    (default per site, see above)
-#      AGENT_CLAUDE_HOST   (default per site; empty = this node)
+#      AGENT_CLAUDE_HOST   (pin claude hosts to one node, skipping balancing)
+#      AGENT_CLAUDE_POOL   (space-separated nodes to balance over; default per
+#                           site; empty = this node)
+#      AGENT_MAX_LOAD      (load per core above which a node is avoided; 0.9)
+#      AGENT_MIN_MEM_GB    (MemAvailable below which a node is avoided; 128)
 #      AGENT_REMOTE_HOSTS  (space-separated; default: the codex host)
 #      AGENT_PROJECTS_ROOT (default per site: /lus/eagle/... on Polaris,
 #                           /lus/flare/projects/HetRxnEnergy/demiranda/projects on Aurora)
@@ -52,11 +63,14 @@ case "$(hostname -s)" in
     aurora-uan-*)
         SITE_ROOT=/lus/flare/projects/HetRxnEnergy/demiranda/projects
         SITE_CODEX_HOST=aurora-uan-0012
-        SITE_CLAUDE_HOST=aurora-uan-0011 ;;
+        # Public pool = the 4 nodes aurora.alcf.anl.gov round-robins to
+        # (surveyed 2026-12-11). uan-0007/8/13/14 also accept ssh but sit
+        # outside the rotation with no users; not used without ALCF's OK.
+        SITE_CLAUDE_POOL="aurora-uan-0009 aurora-uan-0010 aurora-uan-0011 aurora-uan-0012" ;;
     *)
         SITE_ROOT=/lus/eagle/projects/HetRxnEnergy/demiranda/projects
         SITE_CODEX_HOST=polaris-login-04
-        SITE_CLAUDE_HOST="" ;;
+        SITE_CLAUDE_POOL="" ;;
 esac
 ROOT="${AGENT_PROJECTS_ROOT:-$SITE_ROOT}"
 WAIT="${AGENT_SESSION_WAIT:-20}"
@@ -247,8 +261,19 @@ cmd_adopt() {
     tag "$1" "$2" "$3" && echo "tagged $(tmux display-message -p -t "$1" '#S:#I #W') as $2/$3"
 }
 
+# One line describing this node for balancing:
+#   <host> <my agents> <load per core> <MemAvailable GB>
+cmd_probe() {
+    local n load cores mem
+    n=$(ps -u "$USER" -o comm= | grep -cxE 'claude|claude-harvard|codex')
+    read -r load _ < /proc/loadavg; cores=$(nproc)
+    mem=$(awk '/^MemAvailable/{printf "%d", $2/1048576}' /proc/meminfo)
+    echo "$(hostname -s) $n $(awk -v l="$load" -v c="$cores" 'BEGIN{printf "%.2f", l/c}') $mem"
+}
+
 local_main() {
     case "${1:-}" in
+        probe)   cmd_probe ;;
         new)     shift; cmd_new "$@" ;;
         list)    shift; cmd_list ;;
         cleanup) shift; cmd_cleanup "$@" ;;
@@ -261,8 +286,12 @@ local_main() {
 LOCAL=$(hostname -s)
 norm_host() { case "$1" in login*) echo "polaris-$1" ;; uan-*) echo "aurora-$1" ;; *) echo "$1" ;; esac; }
 CODEX_HOST=$(norm_host "${AGENT_CODEX_HOST:-$SITE_CODEX_HOST}")
-CLAUDE_HOST=$(norm_host "${AGENT_CLAUDE_HOST:-$SITE_CLAUDE_HOST}")
-[ -n "$CLAUDE_HOST" ] || CLAUDE_HOST=$LOCAL
+MAX_LOAD="${AGENT_MAX_LOAD:-0.9}" MIN_MEM="${AGENT_MIN_MEM_GB:-128}"
+if [ -n "${AGENT_CLAUDE_HOST:-}" ]; then CLAUDE_POOL=$(norm_host "$AGENT_CLAUDE_HOST")
+else CLAUDE_POOL=$(for h in ${AGENT_CLAUDE_POOL-$SITE_CLAUDE_POOL}; do norm_host "$h"; done)
+fi
+[ -n "$CLAUDE_POOL" ] || CLAUDE_POOL=$LOCAL
+CLAUDE_HOST=${CLAUDE_POOL%%[[:space:]]*}   # adopt's default; `new` balances
 
 on_host() {  # host args... -> run agent-session --local there
     local h="$1"; shift
@@ -270,6 +299,25 @@ on_host() {  # host args... -> run agent-session --local there
     else ssh -o BatchMode=yes -o ConnectTimeout=10 "$h" \
              "$(printf '%q ' "$HOME/.local/bin/agent-session" --local "$@")"
     fi
+}
+
+# Probe every pool node in parallel; print "<host> <agents> <load/core> <memGB>"
+# sorted best-first: healthy nodes before overloaded ones, then fewest agents,
+# then lowest load. Unreachable nodes are dropped.
+probe_pool() {
+    local h
+    for h in $CLAUDE_POOL; do on_host "$h" probe 2>/dev/null & done; wait
+} 2>/dev/null
+rank_pool() {
+    probe_pool | awk -v L="$MAX_LOAD" -v M="$MIN_MEM" 'NF==4 {
+        bad = ($3 > L || $4 < M) ? 1 : 0
+        printf "%d %d %s %s %s %s %s\n", bad, $2, $3, $1, $2, $3, $4 }' |
+      sort -k1,1n -k2,2n -k3,3g | awk '{print $4, $5, $6, $7, ($1 ? "overloaded" : "ok")}'
+}
+pick_claude_host() {
+    local best; best=$(rank_pool | head -1)
+    [ -n "$best" ] || die "no claude pool node reachable ($CLAUDE_POOL)"
+    echo "$best"
 }
 
 host="" args=()
@@ -284,7 +332,14 @@ set -- "${args[@]+"${args[@]}"}"
 
 case "${1:-}" in
     new)
-        if [ -z "$host" ]; then [ "${2:-}" = codex ] && host=$CODEX_HOST || host=$CLAUDE_HOST; fi
+        if [ -z "$host" ]; then
+            if [ "${2:-}" = codex ]; then host=$CODEX_HOST
+            else
+                best=$(pick_claude_host) || exit 2; host=${best%% *}
+                read -r _ n lc mem st <<<"$best"
+                echo "balance: $host has $n of your agents, load/core $lc, ${mem}G free ($st)"
+            fi
+        fi
         # Codex's daemon publishes its control socket as a symlink in the SHARED
         # home (~/.codex/app-server-control/app-server-control.sock -> /tmp/...).
         # A daemon on a second node steals that path, and when it stops it
@@ -295,8 +350,12 @@ case "${1:-}" in
             die "codex must run on $CODEX_HOST only (shared-home daemon socket); set AGENT_CODEX_HOST to move it"
         echo "host: $host"; on_host "$host" "$@" ;;
     adopt) on_host "${host:-$CLAUDE_HOST}" "$@" ;;
+    hosts)
+        printf '%-18s %-7s %-10s %-8s %s\n' HOST AGENTS LOAD/CORE MEM_GB STATE
+        rank_pool | while read -r h n lc m st; do printf '%-18s %-7s %-10s %-8s %s\n' "$h" "$n" "$lc" "$m" "$st"; done
+        echo "(sorted best-first; thresholds load/core > $MAX_LOAD or MemAvailable < ${MIN_MEM}G = overloaded)" ;;
     list|cleanup)
-        hosts=${host:-$(printf '%s\n' "$LOCAL" "$CLAUDE_HOST" ${AGENT_REMOTE_HOSTS:-$CODEX_HOST} | awk '!s[$0]++')}
+        hosts=${host:-$(printf '%s\n' "$LOCAL" $CLAUDE_POOL ${AGENT_REMOTE_HOSTS:-$CODEX_HOST} | awk '!s[$0]++')}
         for h in $hosts; do echo "== $h"; on_host "$h" "$@" || echo "(could not reach $h)"; done ;;
     *) local_main ;;
 esac

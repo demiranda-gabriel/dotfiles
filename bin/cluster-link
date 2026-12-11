@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# cluster-link — manage shared (ControlMaster) ssh connections from an Aurora
+# login node to clusters that need an interactive password / one-time code
+# (Polaris: ALCF OTP; FASRC: password + OpenAuth). Log in once; later
+# `ssh <host> ...` calls on THIS node reuse the connection with no prompt.
+# Sockets are node-local (~/.ssh/cm-<node>-...), so a link lives on one node.
+#
+#   cluster-link <host> up            log in (needs a terminal for the prompt)
+#   cluster-link <host> status [--all]  alive on this node? (--all: every node in $LINK_NODES)
+#   cluster-link <host> down          close it on this node
+#   cluster-link status               every known host on this node
+# <host> is a `Host` alias in ~/.ssh/config with ControlMaster set (polaris, fasrc).
+set -u
+HOSTS_KNOWN=${LINK_HOSTS:-"polaris fasrc"}
+NODES=${LINK_NODES:-"aurora-uan-0009 aurora-uan-0010 aurora-uan-0011 aurora-uan-0012"}
+check() { ssh -O check "$1" >/dev/null 2>&1; }
+
+if [ "${1:-}" = status ] || [ $# -eq 0 ]; then
+    for h in $HOSTS_KNOWN; do check "$h" && echo "$h: up" || echo "$h: down"; done; exit 0
+fi
+case "$1" in -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+HOST=$1; shift
+case "${1:-status}" in
+  up)
+    if check "$HOST"; then echo "$(hostname -s): $HOST already up"; exit 0; fi
+    [ -t 0 ] || { echo "up needs a terminal (password prompt); run it in a tmux window" >&2; exit 2; }
+    ssh -fN "$HOST" && check "$HOST" && echo "$(hostname -s): $HOST up -> $(ssh "$HOST" hostname)" ;;
+  status)
+    if [ "${2:-}" = "--all" ]; then
+      for n in $NODES; do
+        if [ "$n" = "$(hostname -s)" ]; then r=$(check "$HOST" && echo up || echo down)
+        else r=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$n" "ssh -O check $HOST >/dev/null 2>&1 && echo up || echo down" 2>/dev/null || echo unreachable)
+        fi
+        echo "$n: $HOST $r"
+      done
+    else
+      check "$HOST" && echo "$(hostname -s): $HOST up" || { echo "$(hostname -s): $HOST down"; exit 1; }
+    fi ;;
+  down) ssh -O exit "$HOST" 2>&1 ;;
+  *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

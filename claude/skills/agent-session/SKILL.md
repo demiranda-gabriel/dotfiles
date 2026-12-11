@@ -24,15 +24,35 @@ A repeated name gets `-2`, `-3`, … Projects live in
 | Site    | `claude` / `claude-harvard`                 | `codex`               | Projects root |
 |---------|---------------------------------------------|-----------------------|---------------|
 | Polaris | the current node, current tmux session      | **polaris-login-04**  | `/lus/eagle/projects/HetRxnEnergy/demiranda/projects` |
-| Aurora  | **aurora-uan-0011**, tmux session `agents`  | **aurora-uan-0012**   | `/lus/flare/projects/HetRxnEnergy/demiranda/projects` |
+| Aurora  | **balanced** over `aurora-uan-0009..0012`, tmux session `agents` | **aurora-uan-0012** | `/lus/flare/projects/HetRxnEnergy/demiranda/projects` |
 
-On Aurora the Claude host is pinned (`AGENT_CLAUDE_HOST`) because tmux is per
-login node and `ssh aurora` lands on a random one. Remote nodes are driven
-over ssh, in a tmux session named `agents`. Every command takes
-`--host <node>` (`login-04` and `uan-0012` are accepted). `list` and `cleanup`
-cover the current node, the Claude host and the codex node. On Aurora
-`claude-harvard` is the shell alias from `claude-profile-init harvard`; on
-Polaris it is `bin/claude-harvard`. To drive Aurora from Polaris:
+**Aurora soft balancing (2026-12-11).** Aurora login nodes have **no per-user
+cgroup caps** (no cpu/memory limit; only the `pids` controller is delegated, so
+`systemd-run --user -p MemoryMax=…` is silently NOT enforced). The risk is
+crowding a shared 104-core / 1 TB node with ~40 other users, so `new claude|
+claude-harvard` probes the public pool (the 4 nodes `aurora.alcf.anl.gov`
+round-robins to) and picks: healthy nodes first (load/core ≤ `AGENT_MAX_LOAD`
+0.9 and MemAvailable ≥ `AGENT_MIN_MEM_GB` 128), then **fewest of your running
+agents** (`claude`/`claude-harvard`/`codex` processes, tagged or not), then
+lowest load. It prints a `balance:` line naming the node and why. If every node
+is overloaded the least-bad one is still used. `agent-session hosts` shows the
+ranking without starting anything.
+
+- Override: `--host <node>` for one call; `AGENT_CLAUDE_HOST=<node>` pins all;
+  `AGENT_CLAUDE_POOL="…"` changes the pool.
+- uan-0007/0008/0013/0014 accept ssh but sit outside the public rotation with
+  no users — kept out of the pool until ALCF confirms they may be used.
+- Codex stays pinned to one node (see below); it is not balanced.
+- The tmux window tags are the registry: `list`/`cleanup` sweep every pool node,
+  so you never need to remember where an agent landed. To attach by hand:
+  `ssh <node> -t tmux attach -t agents`.
+- Agents themselves are light (~0.2–0.5 GB). Heavy tool work (builds, big
+  Python, tests) should go to compute nodes via HyperQueue, not the login node.
+
+Remote nodes are driven over ssh, in a tmux session named `agents`. Every
+command takes `--host <node>` (`login-04` and `uan-0012` are accepted). On
+Aurora `claude-harvard` is the shell alias from `claude-profile-init harvard`;
+on Polaris it is `bin/claude-harvard`. To drive Aurora from Polaris:
 `ssh aurora agent-session new claude <project>` (set up 2026-11-16).
 
 ## Codex: opening message
@@ -76,6 +96,7 @@ If no daemon is running there, `codex app-server daemon start` instead.
 
 ```bash
 agent-session new <claude|claude-harvard|codex> <project>
+agent-session hosts                # Aurora: pool ranking used for placement
 agent-session list                 # managed windows + state (alive / exited / dead)
 agent-session cleanup              # dry run: which windows would be killed
 agent-session cleanup --yes        # kill them
@@ -87,13 +108,17 @@ agent-session adopt <window> <agent> <project>   # tag a hand-started window
 1. If the agent is not stated, default to `claude`. If the project is
    ambiguous, run `agent-session new` anyway — on a bad name it prints the
    available projects; pick only on an exact or obvious match, otherwise ask.
-2. Run `agent-session new <agent> <project>`. It waits up to 20 s and prints
-   the window, the command, a `status:` line and (for Claude) the remote URL.
-3. Report: window name and number, the remote URL, and the status.
+2. Run `agent-session new <agent> <project>`. It picks the node (Aurora:
+   balanced, see above), waits up to 20 s and prints the host, the window, the command, a `status:` line and (for Claude) the remote URL.
+3. Report: host node, window name and number, the remote URL, and the status.
 4. **`status: WAITING ON TRUST PROMPT`** — the agent asks whether to trust the
    folder, and the answer is saved. Do not answer it yourself: ask the user, and
-   on a yes send `tmux send-keys -t <window_id> Enter` (option 1 is "Trust and
-   continue"), then capture the pane to confirm it is ready.
+   on a yes, **capture the pane first and check where the `❯` cursor is**: older
+   Claude builds put "Trust and continue" first, but newer ones (seen
+   2026-12-11, claude-harvard) list `❯ No, exit` first, so a bare Enter EXITS.
+   Move to the yes option (`tmux send-keys -t <window_id> Down`, re-capture)
+   before `Enter`, then capture again to confirm it is ready. For a remote
+   node, wrap these in `ssh <node> tmux …` with target `agents:<window name>`.
 5. Refer to windows by **name**, not number: tmux here has `base-index 1` and
    `renumber-windows on`, so indices shift when windows close.
 

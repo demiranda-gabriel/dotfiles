@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# polaris-link — shorthand for `cluster-link polaris ...` (see cluster-link).
+exec "$(dirname "$(readlink -f "$0")")/cluster-link" polaris "$@"
