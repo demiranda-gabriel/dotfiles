@@ -59,16 +59,17 @@ seed_fleet_env() {
 # SLURM / FASRC — on-demand allocator
 # =============================================================================
 if [[ "$HQ_SCHED" == slurm ]]; then
-    # Server lane on sapphire: the only FASRC CPU partition that schedules
-    # instantly without preempting anyone. Its 3-day cap is fine because the
-    # server SELF-CHAINS (server.sbatch queues a dependent successor that takes
-    # over at expiry — see that template), so the server is effectively immortal.
-    # kozinsky(7d)/intermediate(14d)/unrestricted(365d) are knob alternatives,
-    # but on FASRC they're either jammed for hours/weeks or preempt others.
-    HQ_SRV_PART="${HQ_SRV_PART:-sapphire}"
-    HQ_SRV_CPUS="${HQ_SRV_CPUS:-2}"
-    HQ_SRV_MEM="${HQ_SRV_MEM:-4G}"
-    HQ_SRV_WALL="${HQ_SRV_WALL:-3-00:00:00}"
+    # Server lane = kozinsky_agents (set up 2026-12-11): the lab partition meant
+    # for long-lived agent hosts — 2 CPU nodes, 60-day walltime, no preemption,
+    # QoS MaxJobsPerUser=1. That one job hosts BOTH the HQ server and a tmux
+    # session `agents` for coding agents (see server.sbatch). Memory is the tight
+    # resource (the nodes are ~95% mem-allocated by labmates), so stay small.
+    # The old lane (sapphire, 2c/4G/3-day, self-chaining) is reachable via
+    # HQ_SRV_PART=sapphire HQ_SRV_CPUS=2 HQ_SRV_MEM=4G HQ_SRV_WALL=3-00:00:00.
+    HQ_SRV_PART="${HQ_SRV_PART:-kozinsky_agents}"
+    HQ_SRV_CPUS="${HQ_SRV_CPUS:-8}"
+    HQ_SRV_MEM="${HQ_SRV_MEM:-24G}"
+    HQ_SRV_WALL="${HQ_SRV_WALL:-60-00:00:00}"
 
     echo "=== HyperQueue install (SLURM / on-demand; server lane: $HQ_SRV_PART $HQ_SRV_WALL) ==="
 

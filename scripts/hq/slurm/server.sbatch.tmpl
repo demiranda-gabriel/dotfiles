@@ -34,6 +34,15 @@ if [[ -e "$STOP" ]]; then
     exit 0
 fi
 
+# Chain-storm guard (incident 2026-08-27: hundreds of 1-minute server jobs).
+# If another server is already online, `hq server start` exits at once — and a
+# successor queued below would start, find it online, queue another, ... So bail
+# out BEFORE chaining when a live server answers.
+if timeout 20 hq server info >/dev/null 2>&1; then
+    echo "[hq-server] another server is already online — exiting without chaining."
+    exit 0
+fi
+
 echo "[hq-server] node=$(hostname -s) ip=$(hostname -i) job=${SLURM_JOB_ID:-?} start=$(date -u +%FT%TZ)"
 echo "$(hostname -s)" > "$HQDIR/server-node"
 trap 'rm -f "$HQDIR/server-node"' EXIT
@@ -45,6 +54,16 @@ if [[ "${HQ_NO_CHAIN:-0}" != 1 && -n "${SLURM_JOB_ID:-}" && -f "$SELF" ]]; then
     else
         echo "[hq-server] WARN: could not queue successor (chain will not self-renew)"
     fi
+fi
+
+# Agent host (kozinsky_agents lane): a tmux session `agents` living INSIDE this
+# job, so agents share its CPU/memory cgroup and die with it. Reach it with
+# `ssh $(cat ~/.hq/server-node) -t tmux attach -t agents`; agent-session drives
+# it the same way. HQ_NO_AGENTS=1 skips it (e.g. on the sapphire lane).
+if [[ "${HQ_NO_AGENTS:-0}" != 1 ]] && command -v tmux >/dev/null 2>&1; then
+    tmux has-session -t agents 2>/dev/null ||
+        tmux new-session -d -s agents -c "${HQ_AGENT_ROOT:-/n/netscratch/kozinsky_lab/Lab/demiranda/projects}" &&
+        echo "[hq-server] tmux session agents up (attach: ssh $(hostname -s) -t tmux attach -t agents)"
 fi
 
 exec hq server start --journal "$HQDIR/journal"
