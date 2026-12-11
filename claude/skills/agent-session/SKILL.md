@@ -55,6 +55,24 @@ Aurora `claude-harvard` is the shell alias from `claude-profile-init harvard`;
 on Polaris it is `bin/claude-harvard`. To drive Aurora from Polaris:
 `ssh aurora agent-session new claude <project>` (set up 2026-11-16).
 
+**Other clusters (`--host fasrc`, set up 2026-12-11).** From Aurora,
+`agent-session new claude-harvard <project> --host fasrc` starts the agent on
+FASRC, in the tmux session `agents` inside the **kozinsky_agents** job that also
+hosts the HQ server (8 cores / 24 GB, 60-day, self-chaining; see
+`scripts/hq/slurm/server.sbatch.tmpl`). The agent inherits that job's Slurm
+memory/CPU cap. Path: the shared ssh link to the login node (`cluster-link fasrc
+up` on the Aurora node you run from; needs the user's password + OpenAuth code),
+then ssh to the compute node named in FASRC's `~/.hq/server-node`. Projects root
+there: `/n/netscratch/kozinsky_lab/Lab/demiranda/projects`. `list`/`cleanup`
+include FASRC whenever the link is up. Codex is not set up on FASRC.
+
+- Link down → the script says `run: cluster-link fasrc up`; ask the user to run
+  it in a tmux window (it prompts for password + code). Do not try to answer it.
+- No server node recorded → the job is not running (e.g. during maintenance);
+  `ssh fasrc hq-server-up` resubmits it.
+- Drive the window by hand (trust prompt etc.):
+  `ssh fasrc 'ssh $(cat ~/.hq/server-node) tmux capture-pane -p -t agents:<name>'`.
+
 ## Codex: opening message
 
 A Codex session has no thread until its first message, and the Codex app only
